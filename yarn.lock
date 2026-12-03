@@ -68,7 +68,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "archinstall@workspace:."
   dependencies:
-    bashlink: "npm:2.0.3"
+    bashlink: "npm:2.0.5"
     shellcheck: "npm:^4.1.0"
     web-documentation: "npm:^2.0.0"
   bin:
@@ -108,13 +108,13 @@ __metadata:
   languageName: node
   linkType: hard
 
-"bashlink@npm:2.0.3":
-  version: 2.0.3
-  resolution: "bashlink@npm:2.0.3"
+"bashlink@npm:2.0.5":
+  version: 2.0.5
+  resolution: "bashlink@npm:2.0.5"
   bin:
     bashlink-doctest: doctest.sh
     bashlink-document: documentation.sh
-  checksum: 10c0/3b8f2436e21eced5c172f38eca495b74e1c2f5e631e0a90365b3a017aacc38006941c3ff508f250de1a485b3b28245261c08da6b6b183e95639304a65d010c0a
+  checksum: 10c0/c30080e78f4e22bb9ce67c13629ba4de97997be6b2219ef1817a94ef3bb0fd66744f8a1a11e8753426b3fbcd12235b71159d6f75590233dd6eb649ba3d05e155
   languageName: node
   linkType: hard
 
