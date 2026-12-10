@@ -23,7 +23,7 @@ ai_download() {
         >>> ai.download --silent https://domain.tld/path/to/file.ext; echo $?
         6
     '
-    command curl --fail --insecure --location "$@"
+    command curl --fail --location "$@"
     return $?
 }
 
