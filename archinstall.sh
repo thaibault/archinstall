@@ -561,15 +561,12 @@ ai_commandline_interface() {
             done
         fi
     fi
-    # NOTE: We have to use `"$(which grep)"` instead of `command grep` because
-    # the latter one's return value is not catched by the wrapping test, so
-    # activated exceptions would throw on negative test here.
-    # shellcheck disable=SC2230
+    # NOTE: A given partition (instead of a whole disk) is used as system
+    # partition only.
     if \
         ! $AI_SYSTEM_PARTITION_INSTALLATION_ONLY && \
         ! $AI_AUTO_PARTITIONING && \
-        echo "$AI_TARGET" | \
-            "$(which grep)" --quiet --extended-regexp '[0-9]$'
+        ai.is-partition "$AI_TARGET"
     then
         AI_SYSTEM_PARTITION_INSTALLATION_ONLY=true
     fi
@@ -577,6 +574,43 @@ ai_commandline_interface() {
 }
 ## endregion
 ## region helper
+alias ai.is-partition=ai_is_partition
+ai_is_partition() {
+    local -r __documentation__='
+        Determines whether given target is a partition (and not a whole disk
+        or directory).
+
+        >>> ai.is-partition /dev/sda; echo $?
+        >>> ai.is-partition /dev/sda1; echo $?
+        >>> ai.is-partition /dev/nvme0n1; echo $?
+        >>> ai.is-partition /dev/nvme0n1p2; echo $?
+        >>> ai.is-partition /dev/mmcblk0; echo $?
+        >>> ai.is-partition /dev/mmcblk0p1; echo $?
+        1
+        0
+        1
+        0
+        1
+        0
+    '
+    local name
+    name="$(basename "$(readlink --canonicalize "$1" 2>/dev/null || echo "$1")")"
+    # NOTE: The kernel knows best for existing block devices.
+    if [ -b "$1" ] && [ -e "/sys/class/block/${name}" ]; then
+        [ -f "/sys/class/block/${name}/partition" ]
+        return $?
+    fi
+    # NOTE: Disks whose names end with a number (like "nvme0n1" or
+    # "mmcblk0") separate their partition numbers with a "p".
+    local -r numbered_disk_pattern='^(loop|md|mmcblk|nbd|nvme[0-9]+n)[0-9]+'
+    if [[ "$name" =~ ${numbered_disk_pattern}p[0-9]+$ ]]; then
+        return 0
+    fi
+    if [[ "$name" =~ ${numbered_disk_pattern}$ ]]; then
+        return 1
+    fi
+    [[ "$name" =~ [0-9]$ ]]
+}
 ### region change root functions
 alias ai.changeroot=ai_changeroot
 ai_changeroot() {
@@ -916,9 +950,9 @@ ai_configure() {
 
     if [[ "$1" != true ]]; then
         bl.logging.info "Set root password to \"root\"."
-        ai.changeroot-to-mountpoint \
-            /usr/bin/env bash -c \
-                "echo root:${AI_PASSWORD} | \$(which chpasswd)"
+        # NOTE: Given via standard input to not interpret the password.
+        printf 'root:%s\n' "$AI_PASSWORD" | \
+            ai.changeroot-to-mountpoint chpasswd
     fi
 
     bl.exception.try
@@ -949,9 +983,8 @@ ai_configure() {
             bl.logging.warn "Adding user \"${user_name}\" failed."
         bl.logging.info \
             "Set password for \"${user_name}\" to \"${user_name}\"."
-        ai.changeroot-to-mountpoint \
-            /usr/bin/env bash -c \
-                "echo '${user_name}:${user_name}' | \$(which chpasswd)"
+        printf '%s:%s\n' "$user_name" "$user_name" | \
+            ai.changeroot-to-mountpoint chpasswd
     done
 
     return $?
@@ -1748,7 +1781,7 @@ ai_make_partitions() {
         bl.logging.info Check block device size.
         local blockdevice_space_in_mega_byte="$(("$(
             blockdev --getsize64 "$AI_TARGET"
-        )" * 1024 ** 2))"
+        )" / 1024 ** 2))"
         if (( $((
             AI_NEEDED_SYSTEM_SPACE_IN_MEGA_BYTE + \
             AI_BOOT_SPACE_IN_MEGA_BYTE
@@ -1820,11 +1853,12 @@ ai_pack_result() {
     if (( UID != 0 )); then
         bl.logging.info \
             "System will be packed into \"${AI_MOUNTPOINT_PATH}.tar\" to provide root owned files. You have to extract this archiv as root."
+        # NOTE: Packed files are only removed after a successful packing.
         tar \
             cvf \
             "${AI_MOUNTPOINT_PATH}.tar" \
             "$AI_MOUNTPOINT_PATH" \
-            --owner root \
+            --owner root && \
         rm \
             "$AI_MOUNTPOINT_PATH"* \
             --force \
