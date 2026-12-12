@@ -156,6 +156,31 @@ pia_commandline_interface() {
         >>>     "$(readlink --canonicalize "$target_path")/source.iso" ] && \
         >>>         echo yes
         yes
+
+        A target which would overwrite the source is refused:
+
+        >>> local source_directory_path="$(pia_bl_doctest_mktemp --directory)"
+        >>> touch "${source_directory_path}/arch.iso"
+        >>> cd "$source_directory_path"
+        >>> ln --symbolic arch.iso link.iso
+        >>> local target_path
+        >>> for target_path in . "${PWD}/arch.iso" link.iso; do
+        >>>     PIA_SOURCE_PATH=""
+        >>>     PIA_TARGET_PATH=""
+        >>>     pia.commandline-interface ./arch.iso "$target_path" \
+        >>>         &>/dev/null || \
+        >>>             echo refused
+        >>> done
+        >>> ls
+        +bl.doctest.multiline_ellipsis
+        ...
+        refused
+        ...
+        refused
+        ...
+        refused
+        arch.iso
+        link.iso
     '
     while true; do
         case "$1" in
@@ -215,6 +240,7 @@ pia_commandline_interface() {
                     bl.logging.critical \
                         "Given argument: \"$1\" is not available." '\n'
                     bl.logging.plain "$(pia.get-help-message "$0")"
+                    return 1
                 fi
                 shift
         esac
@@ -223,6 +249,14 @@ pia_commandline_interface() {
         bl.logging.critical \
             You have to provide source and target file path. $'\n'
         bl.logging.plain "$(pia.get-help-message "$0")"
+        return 1
+    fi
+    if [[
+        "$(readlink --canonicalize-missing "$PIA_SOURCE_PATH")" == \
+        "$(readlink --canonicalize-missing "$PIA_TARGET_PATH")"
+    ]] || [ "$PIA_SOURCE_PATH" -ef "$PIA_TARGET_PATH" ]; then
+        bl.logging.critical \
+            "Target \"${PIA_TARGET_PATH}\" would overwrite source iso \"${PIA_SOURCE_PATH}\"."
         return 1
     fi
 }
@@ -311,10 +345,13 @@ pia_remaster_iso() {
     )"
     bl.logging.info \
         "Create new iso file \"${PIA_TARGET_PATH}\" with original boot configuration and volume date \"${volume_date}\"."
-    rm --force "$PIA_TARGET_PATH"
+    # NOTE: Writes into a temporary file first, so an existing target is only
+    # replaced by a complete image.
+    local -r temporary_target_path="${PIA_TARGET_PATH}.tmp"
+    rm --force "$temporary_target_path"
     xorriso \
         -indev "$PIA_SOURCE_PATH" \
-        -outdev "$PIA_TARGET_PATH" \
+        -outdev "$temporary_target_path" \
         -map \
             "$squash_file_system_path" \
             "/$PIA_RELATIVE_SQUASH_FILESYSTEM_PATH" \
@@ -324,7 +361,13 @@ pia_remaster_iso() {
         -rm_r "/${PIA_RELATIVE_SQUASH_FILESYSTEM_PATH}.cms.sig" -- \
         -volume_date uuid "$volume_date" \
         -boot_image any replay \
-            2>/dev/null
+            2>/dev/null || \
+    {
+        local -ir result=$?
+        rm --force "$temporary_target_path"
+        return $result
+    }
+    mv --force "$temporary_target_path" "$PIA_TARGET_PATH"
 }
 alias pia.tidy-up=pia_tidy_up
 pia_tidy_up() {
@@ -378,10 +421,15 @@ pia_main() {
         sudo -u root "$0" "$@"
         return $?
     fi
+    local -i result=0
     pia.remaster-iso || \
-        bl.logging.critical Remastering given iso failed.
+        result=$?
     pia.tidy-up || \
         bl.logging.critical Tidying up failed.
+    if (( result != 0 )); then
+        bl.logging.critical Remastering given iso failed.
+        return $result
+    fi
     bl.logging.info \
         "Remastering given image \"${PIA_SOURCE_PATH}\" to \"${PIA_TARGET_PATH}\" has successfully finished."
 }

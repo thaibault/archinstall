@@ -1423,6 +1423,58 @@ ai_determine_package_description_file_path() {
     fi
     return 1
 }
+alias ai.download-database=ai_download_database
+ai_download_database() {
+    local -r __documentation__='
+        Downloads given database url into given file path. An existing file
+        is only replaced by a complete and valid database.
+
+        >>> local -r target_path="$(ai_bl_doctest_mktemp --directory)/core.db"
+        >>> echo cached >"$target_path"
+        >>> curl() { echo "<html>Not Found</html>"; return 22; }
+        >>> ai.download-database https://domain.tld/core.db "$target_path"; echo $?
+        >>> curl() { echo "<html>Not Found</html>"; }
+        >>> ai.download-database https://domain.tld/core.db "$target_path"; echo $?
+        >>> cat "$target_path"
+        >>> ls "$(dirname "$target_path")"
+        1
+        1
+        cached
+        core.db
+
+        >>> local -r source_path="$(ai_bl_doctest_mktemp --directory)"
+        >>> local -r target_path="$(ai_bl_doctest_mktemp --directory)/core.db"
+        >>> touch "${source_path}/desc"
+        >>> tar --create --gzip --directory "$source_path" --file "${source_path}.db" desc
+        >>> echo cached >"$target_path"
+        >>> curl() { cat "${source_path}.db"; }
+        >>> ai.download-database https://domain.tld/core.db "$target_path"; echo $?
+        >>> tar --list --gzip --file "$target_path"
+        0
+        desc
+    '
+    local -r url="$1"
+    local -r file_path="$2"
+    local -r temporary_file_path="${file_path}.download"
+    if \
+        curl \
+            "$url" \
+            --fail \
+            --location \
+            --retry 3 \
+            --retry-all-errors \
+            --retry-delay 1 \
+            --max-time "$AI_NETWORK_TIMEOUT_IN_SECONDS" \
+            --silent \
+                >"$temporary_file_path" && \
+        tar --list --gzip --file "$temporary_file_path" &>/dev/null
+    then
+        mv --force "$temporary_file_path" "$file_path"
+        return $?
+    fi
+    rm --force "$temporary_file_path"
+    return 1
+}
 alias ai.determine-pacmans-needed-packages=ai_determine_pacmans_needed_packages
 ai_determine_pacmans_needed_packages() {
     local -r __documentation__='
@@ -1435,21 +1487,17 @@ ai_determine_pacmans_needed_packages() {
                     --only-matching \
                     --extended-regexp \
                     ' [^ ]+core\.db ' | \
-                        sed --regexp-extended 's/(^ *)|( *$)//g')"
-        bl.exception.try
-            command curl \
-                "$core_database_url" \
-                --location \
-                --retry 3 \
-                --retry-all-errors \
-                --retry-delay 1 \
-                --max-time "$AI_NETWORK_TIMEOUT_IN_SECONDS" \
-                    >"${AI_CACHE_PATH}$(basename "$core_database_url")"
-        bl.exception.catch-single
+                        head --lines 1 | \
+                            sed --regexp-extended 's/(^ *)|( *$)//g')"
+        if [ "$core_database_url" = '' ]; then
+            bl.logging.warn Could not determine a database file url.
+        elif ! ai.download-database "$core_database_url" "${AI_CACHE_PATH}core.db"
+        then
             bl.logging.warn \
                 "Could not retrieve latest database file from determined url \"$core_database_url\"."
+        fi
     fi
-    if [ -f "${AI_CACHE_PATH}core.db" ]; then
+    if [ -s "${AI_CACHE_PATH}core.db" ]; then
         local -r database_directory_path="$(
             mktemp --directory --suffix -archinstall-core-database)"
         bl.exception.try
@@ -1628,15 +1676,60 @@ ai_download_and_extract_pacman() {
         return 1
     fi
 }
+alias ai.get-partition-device-path=ai_get_partition_device_path
+ai_get_partition_device_path() {
+    local -r __documentation__='
+        Prints the device path of the partition with given number on given
+        disk. Fails if given device is a partition itself or has no such
+        partition. Names are never guessed (e.g. "/dev/sda1" + "2" would be
+        "/dev/sda12").
+
+        >>> lsblk() {
+        >>>     if [ "${@: -1}" = /dev/sda ]; then
+        >>>         printf "/dev/sda disk \n/dev/sda1 part 1\n/dev/sda2 part 2\n/dev/sda12 part 12\n"
+        >>>     elif [ "${@: -1}" = /dev/nvme0n1 ]; then
+        >>>         printf "/dev/nvme0n1 disk \n/dev/nvme0n1p1 part 1\n/dev/nvme0n1p2 part 2\n"
+        >>>     elif [ "${@: -1}" = /dev/sda1 ]; then
+        >>>         printf "/dev/sda1 part 1\n"
+        >>>     fi
+        >>> }
+        >>> ai.get-partition-device-path /dev/sda 2
+        >>> ai.get-partition-device-path /dev/nvme0n1 1
+        >>> ai.get-partition-device-path /dev/sda1 2 || echo no partition
+        >>> ai.get-partition-device-path /dev/nvme0n1 3 || echo no partition
+        /dev/sda2
+        /dev/nvme0n1p1
+        no partition
+        no partition
+    '
+    local -r device_path="$1"
+    local -r number="$2"
+    lsblk \
+        --list \
+        --noheadings \
+        --output NAME,TYPE,PARTN \
+        --paths \
+        "$device_path" \
+            2>/dev/null | \
+                awk \
+                    -v number="$number" \
+                    'NR == 1 { if ($2 == "part") exit; next }
+                    $2 == "part" && $3 == number { print $1; found = 1; exit }
+                    END { exit !found }'
+}
 alias ai.format-boot-partition=ai_format_boot_partition
 ai_format_boot_partition() {
     local -r __documentation__='
         Prepares the boot partition.
     '
     bl.logging.info Make boot partition.
-    local boot_partition_device_path="${AI_TARGET}1"
-    if [ ! -b "$boot_partition_device_path" ]; then
-        boot_partition_device_path="${AI_TARGET}p1"
+    local boot_partition_device_path
+    if ! boot_partition_device_path="$(
+        ai.get-partition-device-path "$AI_TARGET" 1
+    )"; then
+        bl.logging.error-exception \
+            "Could not find boot partition on \"${AI_TARGET}\"."
+        return 1
     fi
     mkfs.vfat -F 32 "$boot_partition_device_path"
     if hash dosfslabel 2>/dev/null; then
@@ -1652,10 +1745,17 @@ ai_format_system_partition() {
         Prepares the system partition.
     '
     local output_device="$AI_TARGET"
-    if [ -b "${AI_TARGET}2" ]; then
-        output_device="${AI_TARGET}2"
-    elif [ -b "${AI_TARGET}p2" ]; then
-        output_device="${AI_TARGET}p2"
+    # NOTE: When installing into a given partition only it is formatted
+    # itself. Otherwise the second partition of given (freshly partitioned)
+    # disk is used, never the whole disk or a similarly named device.
+    if ! $AI_SYSTEM_PARTITION_INSTALLATION_ONLY; then
+        if ! output_device="$(
+            ai.get-partition-device-path "$AI_TARGET" 2
+        )"; then
+            bl.logging.error-exception \
+                "Could not find system partition on \"${AI_TARGET}\"."
+            return 1
+        fi
     fi
     bl.logging.info "Make system partition at \"$output_device\"."
     if $AI_ENCRYPT; then
@@ -1694,7 +1794,13 @@ ai_format_partitions() {
     local -r __documentation__='
         Performs formating part.
     '
-    ai.format-boot-partition
+    # NOTE: Wait until the kernel and udev know the new partitions.
+    if hash udevadm 2>/dev/null; then
+        udevadm settle || \
+            true
+    fi
+    ai.format-boot-partition || \
+        return $?
     ai.format-system-partition
 }
 alias ai.generate-fstab-configuration-file=ai_generate_fstab_configuration_file
@@ -1870,14 +1976,24 @@ alias ai.prepare-blockdevices=ai_prepare_blockdevices
 ai_prepare_blockdevices() {
     local -r __documentation__='
         Prepares given block devices to make it ready for fresh installation.
+        Only given device and its own partitions are touched (e.g. not
+        "/dev/sda12" for "/dev/sda1").
     '
-    umount --force "${AI_TARGET}"* 2>/dev/null || \
+    local -a device_paths=()
+    mapfile -t device_paths < <(
+        lsblk --list --noheadings --output NAME --paths "$AI_TARGET" \
+            2>/dev/null
+    )
+    if (( ${#device_paths[@]} == 0 )); then
+        device_paths=("$AI_TARGET")
+    fi
+    umount --force "${device_paths[@]}" 2>/dev/null || \
         true
     umount --force "$AI_MOUNTPOINT_PATH" 2>/dev/null || \
         true
     cryptsetup close cryptroot 2>/dev/null || \
         true
-    swapoff "${AI_TARGET}"* 2>/dev/null || \
+    swapoff "${device_paths[@]}" 2>/dev/null || \
         true
 }
 alias ai.prepare-installation=ai_prepare_installation
